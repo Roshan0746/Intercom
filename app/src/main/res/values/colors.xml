@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_obsidian">#06080D</color>
+    <color name="surface_card">#0F141F</color>
+    <color name="surface_elevated">#161E2E</color>
+    <color name="surface_glass">#1A2336</color>
+    <color name="stroke_hairline">#232F46</color>
+    <color name="stroke_glow_cyan">#4438BDF8</color>
+    <color name="stroke_glow_green">#4400E676</color>
+
+    <color name="text_primary">#F8FAFC</color>
+    <color name="text_secondary">#94A3B8</color>
+    <color name="text_muted">#64748B</color>
+
+    <color name="neon_cyan">#38BDF8</color>
+    <color name="neon_cyan_deep">#0284C7</color>
+    <color name="neon_green">#00E676</color>
+    <color name="neon_green_deep">#00B25A</color>
+    <color name="neon_amber">#FFB300</color>
+    <color name="neon_purple">#A855F7</color>
+    <color name="neon_red">#FF3B5C</color>
+    <color name="neon_red_deep">#BE123C</color>
+</resources>
