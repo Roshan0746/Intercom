@@ -1,0 +1,144 @@
+name: Build Intercom v4.2 APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Compile Intercom v4.2 APK (Phone Speech + RNNoise + Music)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install Android NDK & CMake
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+            "$SDKMANAGER" "cmake;3.22.1" "ndk;26.3.11579264"
+          fi
+
+      - name: Fetch & Verify Xiph RNNoise Neural Engine
+        run: |
+          set +e
+          rm -rf /tmp/rnnoise_src app/src/main/cpp/rnnoise
+          git clone --depth 1 https://github.com/xiph/rnnoise.git /tmp/rnnoise_src
+          if [ -d "/tmp/rnnoise_src" ]; then
+            cd /tmp/rnnoise_src
+            if [ -f "./download_model.sh" ]; then
+              chmod +x ./download_model.sh
+              ./download_model.sh || true
+            fi
+
+            mkdir -p "$GITHUB_WORKSPACE/app/src/main/cpp/rnnoise"
+            cp -f include/*.h "$GITHUB_WORKSPACE/app/src/main/cpp/rnnoise/" 2>/dev/null || true
+            cp -f src/*.h "$GITHUB_WORKSPACE/app/src/main/cpp/rnnoise/" 2>/dev/null || true
+
+            C_FILES=""
+            for f in src/*.c; do
+              [ -f "$f" ] || continue
+              base=$(basename "$f")
+              case "$base" in
+                *little*|*small*|*test*|*demo*|dump_features.c|write_weights.c)
+                  continue
+                  ;;
+              esac
+              if grep -qE '^[[:space:]]*int[[:space:]]+main[[:space:]]*\(' "$f"; then
+                continue
+              fi
+              cp -f "$f" "$GITHUB_WORKSPACE/app/src/main/cpp/rnnoise/$base"
+              C_FILES="$C_FILES $base"
+            done
+
+            if [ ! -f "$GITHUB_WORKSPACE/app/src/main/cpp/rnnoise/rnnoise_data.c" ] && \
+               [ ! -f "$GITHUB_WORKSPACE/app/src/main/cpp/rnnoise/rnn_data.c" ] && \
+               [ -f "src/rnnoise_data_little.c" ]; then
+              cp -f src/rnnoise_data_little.c "$GITHUB_WORKSPACE/app/src/main/cpp/rnnoise/rnnoise_data_little.c"
+              C_FILES="$C_FILES rnnoise_data_little.c"
+            fi
+
+            cd "$GITHUB_WORKSPACE/app/src/main/cpp/rnnoise"
+            cat << 'EOF' > /tmp/rnnoise_probe.c
+          #include "rnnoise.h"
+          #include <stddef.h>
+          int main(void) {
+              DenoiseState *st = rnnoise_create(NULL);
+              if (!st) return 2;
+              float frame[480];
+              for (int i = 0; i < 480; i++) frame[i] = 0.0f;
+              float vad = rnnoise_process_frame(st, frame, frame);
+              rnnoise_destroy(st);
+              return (vad >= 0.0f && vad <= 1.0f) ? 0 : 3;
+          }
+          EOF
+
+            if gcc -O2 -I. -DRNNOISE_BUILD /tmp/rnnoise_probe.c $C_FILES -lm -o /tmp/rnnoise_probe && /tmp/rnnoise_probe; then
+              echo "RNNoise Neural Engine verified cleanly!"
+              echo "set(RNNOISE_C_SOURCES" > sources.cmake
+              for cf in $C_FILES; do
+                echo "    rnnoise/$cf" >> sources.cmake
+              done
+              echo ")" >> sources.cmake
+            else
+              echo "RNNoise probe failed - using built-in C++ Spectral Wiener AI."
+              rm -rf "$GITHUB_WORKSPACE/app/src/main/cpp/rnnoise"
+            fi
+          fi
+
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Intercom v4.2 APK
+        run: |
+          if gradle assembleDebug --no-daemon; then
+            echo "Build succeeded!"
+          else
+            if [ -f "app/src/main/cpp/rnnoise/sources.cmake" ]; then
+              echo "Switching to built-in C++ Spectral Wiener engine..."
+              rm -rf app/src/main/cpp/rnnoise
+              gradle clean assembleDebug --no-daemon
+            else
+              exit 1
+            fi
+          fi
+
+      - name: Prepare APK Release File
+        run: |
+          mkdir -p release-apk
+          cp app/build/outputs/apk/debug/app-debug.apk release-apk/Intercom-v4.2.apk
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Intercom-v4.2-APK
+          path: release-apk/Intercom-v4.2.apk
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v4.2-build-${{ github.run_number }}
+          name: Intercom v4.2 (Build #${{ github.run_number }})
+          body: |
+            Automated build of **Intercom v4.2 — Phone Built-in Voice Engine**.
+            - Replaced Vosk with Android's built-in On-Device `SpeechRecognizer` (Indian English `en-IN` + auto fallback)
+            - Clean mic handoff (pauses outgoing mic briefly while listening, keeps earbuds & music alive)
+            - Fast lightweight build (~6-8 MB APK, no bulky offline model download)
+            - Exact volume percentage commands (e.g. "music volume 60"), friend volume, next 5 songs, riding modes, battery & speed
+            - Notification `VOICE CMD` button + big on-screen `TAP TO SPEAK` button + crisp 3-note chime & buzz
+          files: release-apk/Intercom-v4.2.apk
